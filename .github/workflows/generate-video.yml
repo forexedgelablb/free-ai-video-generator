@@ -4,8 +4,7 @@ on:
   # Runs automatically whenever a script file is added/edited
   push:
     paths:
-      - "scripts/**.txt"
-  # Lets you trigger it manually from the Actions tab, choosing which script to render
+      - "scripts/**/*.txt"
   workflow_dispatch:
     inputs:
       script_path:
@@ -38,38 +37,50 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Determine script path
-        id: pick
-        env:
-          INPUT_SCRIPT_PATH: ${{ github.event.inputs.script_path }}
+      - name: Validate script_path
+        id: validate-script
         run: |
-          if [ -n "$INPUT_SCRIPT_PATH" ]; then
-            RAW="$INPUT_SCRIPT_PATH"
-          else
-            RAW=$(git diff --name-only HEAD^ HEAD -- 'scripts/*.txt' 2>/dev/null | head -n 1)
-            RAW="${RAW:-scripts/example_script.txt}"
-          fi
-
-          LEN=${#RAW}
-          if [ "$LEN" -gt 200 ] || [ "$(printf '%s' "$RAW" | wc -l)" -gt 0 ] || [[ "$RAW" != *.txt ]]; then
-            echo "::error::The 'script_path' input must be a short path to a .txt file already committed in this repo (example: scripts/example_script.txt) - not the script text itself. Add your script as a file under scripts/ first, then enter its path here."
+          RAW="${{ inputs.script_path }}"
+          if [[ "$RAW" != scripts/* ]]; then
+            echo "::error::'script_path' must begin with 'scripts/'"
             exit 1
           fi
-
-          if [ ! -f "$RAW" ]; then
-            echo "::error::No file found at '$RAW' in this repo. Commit your script under scripts/ first (e.g. scripts/my_script.txt), then re-run with that path."
+          if [[ "$RAW" != *.txt ]]; then
+            echo "::error::'script_path' must end with '.txt'"
             exit 1
           fi
-
+          if [[ "$RAW" == *..* ]]; then
+            echo "::error::'script_path' must not contain '..'"
+            exit 1
+          fi
+          if [[ "$RAW" =~ [^a-zA-Z0-9_./-] ]]; then
+            echo "::error::'script_path' contains unsafe characters"
+            exit 1
+          fi
           echo "path=$RAW" >> "$GITHUB_OUTPUT"
 
+      - name: Validate voice
+        id: validate-voice
+        env:
+          INPUT_VOICE: ${{ github.event.inputs.voice }}
+        run: |
+          VOICE="$INPUT_VOICE"
+          if [ -n "$VOICE" ]; then
+            if ! echo "$VOICE" | grep -qE '^[A-Za-z0-9-]{2,64}$'; then
+              echo "::error::'voice' must match ^[A-Za-z0-9-]{2,64}$"
+              exit 1
+            fi
+          fi
+
       - name: Generate video
+        env:
+          INPUT_VOICE: ${{ github.event.inputs.voice }}
         run: |
           EXTRA_ARGS=""
-          if [ -n "${{ github.event.inputs.voice }}" ]; then
-            EXTRA_ARGS="--voice ${{ github.event.inputs.voice }}"
+          if [ -n "$INPUT_VOICE" ]; then
+            EXTRA_ARGS="--voice $INPUT_VOICE"
           fi
-          python generate_video.py --script "${{ steps.pick.outputs.path }}" --out output/final_video.mp4 $EXTRA_ARGS
+          python generate_video.py --script "${{ steps.validate-script.outputs.path }}" --out output/final_video.mp4 $EXTRA_ARGS
 
       - name: Upload video artifact
         uses: actions/upload-artifact@v4

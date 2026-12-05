@@ -25,22 +25,29 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 2
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-dejavu
-
       - name: Install Python dependencies
         run: pip install -r requirements.txt
-
-      - name: Validate script_path
+      - name: Resolve script path
         id: validate-script
+        env:
+          INPUT_SCRIPT_PATH: ${{ inputs.script_path }}
         run: |
-          RAW="${{ inputs.script_path }}"
+          RAW="$INPUT_SCRIPT_PATH"
+          if [ -z "$RAW" ]; then
+            # Push-trigger behavior: find first changed scripts/*.txt
+            CHANGED=$(git diff HEAD^ HEAD --name-only -- 'scripts/*.txt' | head -n 1)
+            if [ -n "$CHANGED" ]; then
+              RAW="$CHANGED"
+            else
+              RAW="scripts/example_script.txt"
+            fi
+          fi
           if [[ "$RAW" != scripts/* ]]; then
             echo "::error::'script_path' must begin with 'scripts/'"
             exit 1
@@ -50,15 +57,18 @@ jobs:
             exit 1
           fi
           if [[ "$RAW" == *..* ]]; then
-            echo "::error::'script_path' must not contain '..'"
+            echo "::error::'script_path' must not contain '..'!"
             exit 1
           fi
           if [[ "$RAW" =~ [^a-zA-Z0-9_./-] ]]; then
             echo "::error::'script_path' contains unsafe characters"
             exit 1
           fi
+          if [ ! -f "$RAW" ]; then
+            echo "::error::'script_path' does not exist as a file"
+            exit 1
+          fi
           echo "path=$RAW" >> "$GITHUB_OUTPUT"
-
       - name: Validate voice
         id: validate-voice
         env:
@@ -71,17 +81,15 @@ jobs:
               exit 1
             fi
           fi
-
       - name: Generate video
         env:
           INPUT_VOICE: ${{ github.event.inputs.voice }}
         run: |
-          EXTRA_ARGS=""
+          EXTRA_ARGS=()
           if [ -n "$INPUT_VOICE" ]; then
-            EXTRA_ARGS="--voice $INPUT_VOICE"
+            EXTRA_ARGS+=(--voice "$INPUT_VOICE")
           fi
-          python generate_video.py --script "${{ steps.validate-script.outputs.path }}" --out output/final_video.mp4 $EXTRA_ARGS
-
+          python generate_video.py --script "${{ steps.validate-script.outputs.path }}" --out output/final_video.mp4 "${EXTRA_ARGS[@]}"
       - name: Upload video artifact
         uses: actions/upload-artifact@v4
         with:
